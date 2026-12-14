@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "orbit": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/server/index.mjs"
+      ],
+      "env": {
+        "SUBAGENT_ORBIT_DATA_DIR": "${PLUGIN_DATA}",
+        "SUBAGENT_ORBIT_ROOT": "${PLUGIN_ROOT}"
+      }
+    }
+  }
+}

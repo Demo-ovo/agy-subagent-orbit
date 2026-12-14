@@ -1,0 +1,12 @@
+{
+  "name": "subagent-orbit",
+  "displayName": "Subagent Orbit",
+  "version": "0.1.0",
+  "description": "Pure-visual kinetic observatory for Antigravity built-in and external MCP subagents (Claude Code, DSH, custom adapters) in the side pane.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Open Subagent Orbit in the side pane",
+    "Show the live subagent visualization panel",
+    "Preview the Subagent Orbit observatory"
+  ]
+}

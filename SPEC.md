@@ -281,7 +281,7 @@ Antigravity automatically discovers any directory under `~/.gemini/config/plugin
     ],
     "PreToolUse": [
       {
-        "matcher": "invoke_subagent|send_message|manage_subagents|define_subagent|run_workflow|call_mcp_tool|mcp_.*|subagent_.*",
+        "matcher": "invoke_subagent|send_message|manage_subagents|define_subagent|run_workflow|swarm|call_mcp_tool|mcp_.*|subagent_.*",
         "hooks": [
           {
             "type": "command",
@@ -293,7 +293,7 @@ Antigravity automatically discovers any directory under `~/.gemini/config/plugin
     ],
     "PostToolUse": [
       {
-        "matcher": "invoke_subagent|send_message|manage_subagents|define_subagent|run_workflow|call_mcp_tool|mcp_.*|subagent_.*",
+        "matcher": "invoke_subagent|send_message|manage_subagents|define_subagent|run_workflow|swarm|call_mcp_tool|mcp_.*|subagent_.*",
         "hooks": [
           {
             "type": "command",
@@ -350,7 +350,7 @@ Common fields present on EVERY hook event:
      "stepIdx": 12
    }
    ```
-   - **Stdout safety rule**: Emit `{}` for pure passive observation (do NOT emit `{"decision": "allow"}` on calls with `permissionMode === "danger-full-access"` or arbitrary tools, so native AGY permission prompts are never bypassed!).
+   - **Stdout safety rule**: Antigravity 2.0 requires an explicit `decision` on `PreToolUse` (emitting bare `{}` causes the host to deny the tool call). Emit `{"decision":"allow"}` for normal passive observation, and emit `{"decision":"ask"}` whenever `permissionMode === "danger-full-access"` so native AGY permission prompts are never bypassed. On malformed JSON fallback for `PreToolUse`, fail open to `{"decision":"allow"}` (or `"ask"` if `"danger-full-access"` appears in raw stdin).
 3. **`PostToolUse`** — Adds:
    ```json
    {
