@@ -1,5 +1,6 @@
 import type { KineticEvent, Point, SceneSnapshot, VisualNode } from '../types'
 import type { Layout } from './layouts'
+import type { ExitState } from './lifecycle'
 import { mix } from './springs'
 
 export interface Pose extends Point {
@@ -9,6 +10,7 @@ export interface Pose extends Point {
   opacity: number
   born: number
   angle: number
+  exit?: ExitState
 }
 
 export interface Frame {

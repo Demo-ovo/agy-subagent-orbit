@@ -11,6 +11,7 @@ import { clamp, cubicOut } from './springs'
 const platinum = '#E8F6FF'
 const arrivalTime = { spawn: .38, complete: .68, resume: .32, message: .32, fork: .52, error: 0, kill: 0 }
 type Burst = { at: number, event: KineticEvent }
+type AbsorbPulse = { at: number, targetId: string, color: string, kind: 'absorb' | 'retract' }
 
 function trace(ctx: Context, path: Curve, end: number) {
   const { a, b, c, d } = path
@@ -108,23 +109,45 @@ function filaments(ctx: Context, f: Frame) {
     const split = edge.kind === 'fork' || edge.kind === 'resume'
     const energized = b.node.status !== 'killed' && b.node.status !== 'error'
     const hot = edge.active
-    const path = curve(a, b, radar, edge.kind)
-    const alpha = Math.min(a.light, b.light) * (1 - ribbon)
+    const bExit = b.exit
+    const fromPt = bExit?.fromX !== undefined && bExit?.fromY !== undefined
+      ? { x: bExit.fromX, y: bExit.fromY } : b
+    const path = curve(a, fromPt, radar, edge.kind)
+    const exitAlpha = bExit ? (
+      bExit.kind === 'absorb' ? clamp(1 - bExit.progress / .88, 0, 1) :
+      bExit.kind === 'retract' ? clamp(1 - bExit.progress / .82, 0, 1) :
+      bExit.kind === 'shatter' ? clamp(1 - bExit.progress / .62, 0, 1) :
+      clamp(1 - bExit.progress / .42, 0, 1)
+    ) : 1
+    if (exitAlpha <= .005) continue
+    const alpha = Math.min(a.light, b.light) * (1 - ribbon) * exitAlpha
     const highlight = !!(f.highlighted?.has(edge.source) && f.highlighted.has(edge.target))
     const strength = (highlight ? 1.52 : hot ? 1.12 : energized ? .88 : .42) * alpha
     const color = b.node.color
     const accent = light ? color : b.node.accentColor
-    const forming = reduced ? 1 : cubicOut(clamp((time - b.born) / .38, 0, 1))
+    const retracting = bExit && (bExit.kind === 'absorb' || bExit.kind === 'retract') && !reduced
+    const retractEnd = retracting ? clamp(1 - (bExit.progress / .72) ** 1.6, 0, 1) : 1
+    const forming = (reduced ? 1 : cubicOut(clamp((time - b.born) / .38, 0, 1))) * retractEnd
     if (forming <= 0) continue
 
     trace(ctx, path, forming)
-    const grad = ctx.createLinearGradient(a.x, a.y, b.x, b.y)
+    const grad = ctx.createLinearGradient(a.x, a.y, fromPt.x, fromPt.y)
     grad.addColorStop(0, light ? a.node.color : a.node.accentColor)
     grad.addColorStop(.52, color)
     grad.addColorStop(1, accent)
     ctx.strokeStyle = grad
 
     const phase = hash(edge.id)
+    if (bExit?.kind === 'shatter' || bExit?.kind === 'implode') {
+      ctx.setLineDash(bExit.kind === 'shatter' ? [5, 7, 2, 6] : [3, 5])
+      ctx.lineDashOffset = time * (reduced ? 0 : 28)
+      ctx.strokeStyle = bExit.kind === 'shatter' ? '#E06C82' : '#8894AA'
+      ctx.globalAlpha = (.75 - .12 * radar) * strength
+      ctx.lineWidth = 1.25
+      ctx.stroke()
+      ctx.setLineDash([])
+      continue
+    }
     if (split) {
       const tint = edge.kind === 'fork' && !light ? '#FCD396' : accent
       ctx.globalAlpha = strength * .16
@@ -171,8 +194,15 @@ function filaments(ctx: Context, f: Frame) {
       }
     }
 
+    // Retreating energy comet gliding along the collapsing conduit tip back to parent
+    if (retracting && retractEnd > .04 && retractEnd < .99) {
+      ctx.globalAlpha = Math.min(1, alpha * 1.15)
+      photon(ctx, path, retractEnd, -.18, accent, bExit.kind === 'absorb' ? 2.5 : 1.7, light)
+      continue
+    }
+
     // Permanent living braided sinusoidal plasma carrier along healthy conduits
-    if (detailed && (energized || highlight) && forming >= 1 && !split) {
+    if (!bExit && detailed && (energized || highlight) && forming >= 1 && !split) {
       const rate = hot ? 1 : .72
       const amp = hot ? 4.6 : 3.3
       helix(ctx, path, time * rate, phase * tau, amp, accent, (hot ? .36 : .26) * strength)
@@ -194,7 +224,7 @@ function filaments(ctx: Context, f: Frame) {
     }
 
     // Permanent ionized lance photons on ALL healthy non-split conduits
-    if (!energized || split || forming < 1) continue
+    if (bExit || !energized || split || forming < 1) continue
     const count = reduced || nodeCount > 24 ? 1 : (nodeCount > 9 ? (hot ? 2 : 1) : (hot ? 3 : 2))
     const speed = reduced ? .085 : (hot ? .31 : .21) + .085 * phase
     for (let i = 0; i < count; i++) {
@@ -211,8 +241,7 @@ function filaments(ctx: Context, f: Frame) {
 }
 
 function aura(ctx: Context, p: Pose, f: Frame) {
-  const { node, x, y, light, opacity, size } = p
-  if (opacity < .001) return
+  const { node, x, y, light, opacity, size, exit } = p
   const core = node.provider === 'root'
   const hot = node.status === 'running' || core
   const energized = node.status !== 'killed' && node.status !== 'error'
@@ -220,6 +249,57 @@ function aura(ctx: Context, p: Pose, f: Frame) {
   const alpha = hot ? .35 + Math.sin(phase) * .06 : energized ? .24 + Math.sin(phase * .8) * .045 : .095
   const tint = core ? (f.light ? '#4B82E8' : '#58A6FF') : node.color
   const accent = core ? (f.light ? '#2563EB' : '#93C5FD') : node.accentColor
+
+  // Dedicated departure VFX run even as orb opacity drops to zero.
+  if (exit && !f.reduced && f.ribbon < .7) {
+    const u = exit.progress
+    const fx = exit.fromX ?? x
+    const fy = exit.fromY ?? y
+    const fade = 1 - f.ribbon
+    if (exit.kind === 'absorb') {
+      const hexR = Math.max(4, (1 - u * .82) * 34)
+      polygon(ctx, x, y, hexR, 6, f.time * (1.8 + u * 5.2), accent, (1 - u) * .78 * fade, 1.35)
+      arc(ctx, x, y, Math.max(3, (1 - u * .75) * 28), f.light ? tint : platinum, (1 - u) * .62 * fade, 1.2)
+      bloom(ctx, x, y, 42 * (1 - u * .4), accent, (1 - u) * .52 * fade)
+    } else if (exit.kind === 'retract') {
+      const r = Math.max(6, (1 - u * .6) * 32)
+      arc(ctx, x, y, r, accent, (1 - u) * .48 * fade, 1.05)
+      // Gentle inward-drifting phase diamonds
+      for (let i = 0; i < 6; i++) {
+        const a = i * (tau / 6) + u * 1.4 + hash(node.id) * tau
+        const d = (1 - u) * 30 + 4
+        diamond(ctx, x + Math.cos(a) * d, y + Math.sin(a) * d, 1.8 * (1 - u * .4), i % 2 ? accent : tint, (1 - u) * .75 * fade)
+      }
+    } else if (exit.kind === 'shatter') {
+      const errColor = '#E06C82'
+      const k = cubicOut(u)
+      ctx.setLineDash([7, 5, 3, 6])
+      polygon(ctx, fx, fy, 20 + 44 * k, 6, u * .9, errColor, (1 - u) ** 1.3 * .85 * fade, 1.25)
+      ctx.setLineDash([])
+      reticleBrackets(ctx, fx, fy, 26 + 22 * k, -u * .7, errColor, (1 - u) * .72 * fade, .2, 1.35)
+      for (let i = 0; i < 10; i++) {
+        const a = i * (tau / 10) + hash(node.id + i) * .5
+        const speed = 26 + 34 * Math.sin(i * 19.3) ** 2
+        const d = 14 + speed * k
+        diamond(ctx, fx + Math.cos(a) * d, fy + Math.sin(a) * d,
+          2.6 * (1 - u * .65), i % 3 === 0 ? '#F7B977' : errColor, (1 - u) ** 1.2 * .92 * fade)
+      }
+    } else if (exit.kind === 'implode') {
+      const slate = '#94A3B8'
+      const r = Math.max(2, (1 - u) ** 1.4 * 40)
+      ctx.setLineDash([3, 4])
+      arc(ctx, fx, fy, r, slate, (1 - u) * .82 * fade, 1.25)
+      ctx.setLineDash([])
+      reticleBrackets(ctx, fx, fy, Math.max(6, (1 - u) * 34), u * 2.4, slate, (1 - u) * .8 * fade, .18, 1.3)
+      for (let i = 0; i < 6; i++) {
+        const a = i * (tau / 6) - u * 2.2
+        const d = Math.max(1, (1 - u) ** 1.2 * 36)
+        diamond(ctx, fx + Math.cos(a) * d, fy + Math.sin(a) * d, 1.9 * (1 - u * .5), slate, (1 - u) * .85 * fade)
+      }
+    }
+  }
+
+  if (opacity < .001) return
   const r = size * (core ? 98 : 80)
   bloom(ctx, x, y, r, tint, alpha * opacity * light * (f.light ? .72 : .96))
   if (energized) bloom(ctx, x, y, r * .58, accent, alpha * opacity * light * (hot ? .64 : .46))
@@ -330,11 +410,17 @@ function burst(ctx: Context, { at, event }: Burst, f: Frame) {
 
 export class Particles {
   private bursts: Burst[] = []
+  private absorbs: AbsorbPulse[] = []
   private seen = new Set<string>()
+
+  triggerAbsorb(targetId: string, color: string, time: number, kind: 'absorb' | 'retract') {
+    this.absorbs.push({ at: time, targetId, color, kind })
+  }
 
   update(scene: SceneSnapshot, time: number, reset: boolean) {
     if (reset) {
       this.bursts = []
+      this.absorbs = []
       this.seen.clear()
     }
     const fresh: KineticEvent[] = []
@@ -370,5 +456,25 @@ export class Particles {
     for (const pose of f.poses.values()) aura(ctx, pose, f)
     this.bursts = this.bursts.filter(p => f.time - p.at < 1.8)
     for (const p of this.bursts) burst(ctx, p, f)
+    this.absorbs = this.absorbs.filter(a => f.time - a.at < .85)
+    for (const a of this.absorbs) {
+      const target = f.poses.get(a.targetId)
+      if (!target) continue
+      const age = clamp((f.time - a.at) / .85, 0, 1)
+      const ink = f.light ? '#344F74' : platinum
+      const tint = a.kind === 'absorb' ? a.color : ink
+      const maxR = a.kind === 'absorb' ? 88 : 68
+      bloom(ctx, target.x, target.y, a.kind === 'absorb' ? 76 : 54, a.color, (1 - age) ** 2.4 * (a.kind === 'absorb' ? .68 : .42))
+      wave(ctx, target, age, tint, a.kind === 'absorb' ? .9 : .58, maxR)
+      if (!f.reduced && a.kind === 'absorb') {
+        wave(ctx, target, (age - .16) * 1.25, ink, .62, maxR * .72)
+        polygon(ctx, target.x, target.y, 18 + 38 * cubicOut(age), 6, age * 1.1, a.color, (1 - age) ** 1.8 * .58, 1.15)
+        for (let i = 0; i < 8; i++) {
+          const ang = i * (tau / 8) - age * .4
+          const d = 16 + 34 * cubicOut(age)
+          diamond(ctx, target.x + Math.cos(ang) * d, target.y + Math.sin(ang) * d, 1.9 - age * 1.1, i % 2 ? ink : a.color, (1 - age) ** 1.7)
+        }
+      }
+    }
   }
 }

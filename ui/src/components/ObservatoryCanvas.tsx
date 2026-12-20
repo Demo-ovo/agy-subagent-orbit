@@ -1,30 +1,53 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Mode, SceneSnapshot, Theme } from '../types'
 import { Viewport } from '../engine/viewport'
 import { lineage } from '../engine/layouts'
+import { NodeLifecycle } from '../engine/lifecycle'
 import { MicroTooltip } from './MicroTooltip'
 import { OrbitNode } from './OrbitNode'
 
 type Props = {
-  scene: SceneSnapshot, theme: Theme, mode: Mode, fit: number, fading: boolean, demo: boolean
+  scene: SceneSnapshot, theme: Theme, mode: Mode, fit: number, fading: boolean, demo: boolean,
+  onVisibleCount?: (count: number) => void
 }
 
-export function ObservatoryCanvas({ scene, theme, mode, fit, fading, demo }: Props) {
+export function ObservatoryCanvas({ scene, theme, mode, fit, fading, demo, onVisibleCount }: Props) {
   const canvas = useRef<HTMLCanvasElement>(null)
   const layer = useRef<HTMLDivElement>(null)
   const viewport = useRef<Viewport>()
+  const lifecycle = useRef<NodeLifecycle>()
+  if (!lifecycle.current) lifecycle.current = new NodeLifecycle()
   const drag = useRef<{ x: number, y: number, pointer: number }>()
   const [focused, setFocus] = useState<string | null>(null)
-  const node = scene.nodes.find(n => n.id === focused)
+  const [tick, setTick] = useState(0)
+
+  const { visibleScene, exiting, nextTickMs } = useMemo(
+    () => lifecycle.current!.sync(scene, Date.now(), focused),
+    [scene, focused, tick],
+  )
+
+  useEffect(() => {
+    if (nextTickMs === null) return
+    const timer = window.setTimeout(() => setTick(x => x + 1), nextTickMs)
+    return () => window.clearTimeout(timer)
+  }, [nextTickMs, scene, focused, tick])
+
+  useEffect(() => {
+    onVisibleCount?.(visibleScene.nodes.length)
+  }, [visibleScene.nodes.length, onVisibleCount])
+
+  const node = focused && !exiting.has(focused)
+    ? visibleScene.nodes.find(n => n.id === focused)
+    : undefined
   const focus = node?.id || null
-  const chain = useMemo(() => lineage(scene, focus), [scene, focus])
-  const solo = scene.nodes.length === 1
+  const chain = useMemo(() => lineage(visibleScene, focus), [visibleScene, focus])
+  const solo = visibleScene.nodes.length === 1
 
   useLayoutEffect(() => {
-    const view = { scene, theme, mode, focus, chain }
+    const view = { scene: visibleScene, theme, mode, focus, chain, exiting }
     if (!viewport.current) viewport.current = new Viewport(canvas.current!, layer.current!, view)
     else viewport.current.update(view)
-  }, [scene, theme, mode, focus, chain])
+  }, [visibleScene, theme, mode, focus, chain, exiting])
   useLayoutEffect(() => { viewport.current?.fit() }, [fit])
   useLayoutEffect(() => {
     const element = canvas.current!
@@ -58,7 +81,8 @@ export function ObservatoryCanvas({ scene, theme, mode, fit, fading, demo }: Pro
     }} onLostPointerCapture={() => { drag.current = undefined }}
     onDoubleClick={() => viewport.current?.fit()} />
     <div ref={layer} className="world">
-      {scene.nodes.map(n => <OrbitNode key={n.id} node={n} focus={setFocus} dimmed={!!chain && !chain.has(n.id)}/>)}
+      {visibleScene.nodes.map(n => <OrbitNode key={n.id} node={n} focus={setFocus}
+        exitKind={exiting.get(n.id)?.kind} dimmed={!!chain && !chain.has(n.id)}/>)}
     </div>
     {node && <MicroTooltip node={node}/>}
     {solo && !demo && <div className="whisper">STANDBY · LISTENING</div>}

@@ -1,6 +1,7 @@
 import type { CSSProperties } from 'react'
 import type { VisualNode } from '../types'
 import { nodeDuration } from '../engine/geometry'
+import type { ExitKind } from '../engine/lifecycle'
 import { ProviderGlyph } from './ProviderGlyph'
 
 export function providerName(node: VisualNode) {
@@ -17,16 +18,18 @@ export function providerName(node: VisualNode) {
 type Props = {
   node: VisualNode
   dimmed: boolean
+  exitKind?: ExitKind
   focus: (id: string | null) => void
 }
 
-export function OrbitNode({ node, dimmed, focus }: Props) {
+export function OrbitNode({ node, dimmed, exitKind, focus }: Props) {
   const { id, provider, agentType, label, status, glyph, color, accentColor } = node
   const css = { '--primary': color, '--accent': accentColor } as CSSProperties
   const name = Array.from(label)
   return <div data-node={id} data-provider={provider} data-status={status}
+    data-exit={exitKind}
     className={'anchor' + (dimmed ? ' dim' : '')} style={css}
-    onPointerEnter={() => focus(id)} onPointerLeave={() => focus(null)}>
+    onPointerEnter={() => !exitKind && focus(id)} onPointerLeave={() => focus(null)}>
     <button className="jewel" aria-label={label + ' · ' + status}
       onFocus={() => focus(id)} onBlur={() => focus(null)} onClick={() => focus(id)}>
       <span className="glass"><ProviderGlyph glyph={glyph} provider={provider} agentType={agentType} /></span>

@@ -330,7 +330,7 @@ export function radarDial(ctx: Context, f: Frame) {
     if (node.provider === 'root' || node.status === 'killed' || node.status === 'error') continue
     const target = f.layout.targets.get(node.id)
     const pose = poses.get(node.id)
-    if (!target?.track || !pose) continue
+    if (!target?.track || !pose || pose.exit) continue
     const r = f.layout[target.track]
     const hot = node.status === 'running'
     const boost = hot ? 1 : .68

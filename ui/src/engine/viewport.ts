@@ -1,19 +1,25 @@
 import type { Mode, SceneSnapshot, Theme } from '../types'
 import { nodeDuration, type Frame, type Pose } from './geometry'
+import { curve, sample } from './geometry'
 import { layout, type Layout, type Track } from './layouts'
+import type { ExitKind } from './lifecycle'
 import { placeLabels } from './orbitLabels'
 import { Particles } from './particles'
 import { Sky } from './sky'
-import { arrivalScale, clamp, Spring } from './springs'
+import { arrivalScale, clamp, cubicOut, Spring } from './springs'
+
+export type ExitingEntry = { kind: ExitKind, startedAt: number, durationMs: number }
 
 interface Motion extends Pose {
   sx: Spring, sy: Spring, radius: Spring, intensity: Spring, lead: Spring,
   fork: boolean, element: HTMLElement, clock: HTMLElement, display: string,
-  lastTransform: string, lastOpacity: string, lastSize: string, lastFork: string
+  lastTransform: string, lastOpacity: string, lastSize: string, lastFork: string, lastExitLabel: string,
+  wasExiting: boolean, docked: boolean, baseX: number, baseY: number
 }
 
 interface View {
-  scene: SceneSnapshot, mode: Mode, theme: Theme, focus: string | null, chain: Set<string> | null
+  scene: SceneSnapshot, mode: Mode, theme: Theme, focus: string | null, chain: Set<string> | null,
+  exiting: Map<string, ExitingEntry>
 }
 
 export class Viewport {
@@ -126,10 +132,11 @@ export class Viewport {
         intensity: new Spring(1, 17), lead: new Spring(0, 2.5),
         born: arrival && node.parentId ? this.time : -10, fork: split, element,
         clock: element.querySelector('time')!, display: '',
-        lastTransform: '', lastOpacity: '', lastSize: '', lastFork: '',
+        lastTransform: '', lastOpacity: '', lastSize: '', lastFork: '', lastExitLabel: '',
+        wasExiting: false, docked: false, baseX: origin.x, baseY: origin.y,
       }
       if (pose.element !== element) {
-        pose.lastTransform = pose.lastOpacity = pose.lastSize = pose.lastFork = ''
+        pose.lastTransform = pose.lastOpacity = pose.lastSize = pose.lastFork = pose.lastExitLabel = ''
       }
       pose.element = element
       pose.clock = element.querySelector('time')!
@@ -166,38 +173,125 @@ export class Viewport {
   }
 
   private move(p: Motion, dt: number, reduced: boolean, now: number, tick: boolean) {
-    const { chain } = this.view
+    const { chain, exiting, mode } = this.view
     const { node } = p
     const target = this.plan.targets.get(node.id)!
-    let x = target.x, y = target.y
+    let tx = target.x, ty = target.y
     if (target.track) {
       const direction = target.track === 'inner' ? 1 : -1
       const lead = p.lead.step(dt, node.status === 'running' ? .16 : 0)
       const angle = target.angle! + this.angles[target.track] + direction * lead
-      x += Math.cos(angle) * this.plan[target.track]
-      y += Math.sin(angle) * this.plan[target.track]
+      tx += Math.cos(angle) * this.plan[target.track]
+      ty += Math.sin(angle) * this.plan[target.track]
       if (this.time < .05 && p.born < 0) {
-        p.sx.snap(x)
-        p.sy.snap(y)
+        p.sx.snap(tx)
+        p.sy.snap(ty)
       }
     }
     const elapsed = this.time - p.born
     const spawn = reduced || p.fork ? 1 : clamp((elapsed - .36) / .12, 0, 1)
     const split = p.fork && !reduced ? Math.sin(clamp(elapsed / .52, 0, 1) * Math.PI) : 0
-    const arc = this.view.mode === 'ribbon' ? 0 : this.view.mode === 'orbit' ? 25 : 43
+    const arc = mode === 'ribbon' ? 0 : mode === 'orbit' ? 25 : 43
     const step = reduced ? dt * 3 : dt
-    p.x = p.sx.step(step, x)
-    p.y = p.sy.step(step, y) - split * arc
-    p.angle = Math.atan2(p.y - this.plan.center.y, p.x - this.plan.center.x)
-    p.light = p.intensity.step(step, chain && !chain.has(node.id) ? .32 : 1)
-    p.opacity = spawn
+    const exitInfo = exiting.get(node.id)
+
+    if (!exitInfo && p.wasExiting) {
+      // Node resumed mid-departure: spring smoothly back from where it was.
+      p.sx.snap(p.x)
+      p.sy.snap(p.y)
+      p.wasExiting = false
+      p.docked = false
+      p.exit = undefined
+      if (p.lastExitLabel !== '') {
+        p.element.style.removeProperty('--exit-label')
+        p.lastExitLabel = ''
+      }
+    }
+
+    const baseX = p.sx.step(step, tx)
+    const baseY = p.sy.step(step, ty) - split * arc
+    p.baseX = baseX
+    p.baseY = baseY
+
+    let x = baseX, y = baseY
+    let opacity = spawn
     const pop = reduced ? 1 : arrivalScale(elapsed - (p.fork ? 0 : .38))
     const breath = !reduced && node.provider === 'root' && this.view.scene.nodes.length === 1
       ? 1 + .028 * Math.sin(this.time * Math.PI / 2.4) : 1
-    p.size = p.radius.step(step, target.size) * pop * breath
+    let size = p.radius.step(step, target.size) * pop * breath
+
+    if (exitInfo) {
+      p.wasExiting = true
+      const u = clamp((Date.now() - exitInfo.startedAt) / exitInfo.durationMs, 0, 1)
+      const parent = node.parentId ? this.poses.get(node.parentId) : undefined
+      p.exit = {
+        kind: exitInfo.kind, startedAt: exitInfo.startedAt, durationMs: exitInfo.durationMs,
+        progress: u, fromX: baseX, fromY: baseY, docked: p.docked,
+      }
+      const labelFade = clamp(1 - u / .22, 0, 1).toFixed(3)
+      if (labelFade !== p.lastExitLabel) p.element.style.setProperty('--exit-label', p.lastExitLabel = labelFade)
+
+      if (reduced) {
+        opacity *= clamp(1 - u, 0, 1)
+      } else if (exitInfo.kind === 'absorb') {
+        // Energy re-absorption: brief swell, then warp smoothly along Bezier into parent.
+        const swell = u < .16 ? 1 + .12 * Math.sin((u / .16) * Math.PI) : 1
+        const g = clamp((u - .12) / .88, 0, 1)
+        const ease = g * g * (0.45 + 0.55 * g)
+        if (parent && mode !== 'ribbon') {
+          const path = curve({ x: baseX, y: baseY }, { x: parent.x, y: parent.y }, this.radar.value, 'spawn')
+          const pt = sample(path, ease)
+          x = pt.x
+          y = pt.y
+        }
+        size *= swell * Math.max(.12, 1 - .88 * ease)
+        opacity *= u < .52 ? 1 : clamp(1 - (u - .52) / .44, 0, 1)
+        if (!p.docked && u >= .84 && parent) {
+          p.docked = true
+          this.particles.triggerAbsorb(parent.node.id, node.accentColor || node.color, this.time, 'absorb')
+        }
+      } else if (exitInfo.kind === 'retract') {
+        // Soft phase-out docking toward parent.
+        const g = clamp((u - .08) / .92, 0, 1)
+        const ease = g * g * (3 - 2 * g)
+        if (parent && mode !== 'ribbon') {
+          const path = curve({ x: baseX, y: baseY }, { x: parent.x, y: parent.y }, this.radar.value, 'spawn')
+          const pt = sample(path, ease * .66)
+          x = pt.x
+          y = pt.y
+        }
+        size *= Math.max(.28, 1 - .68 * ease)
+        opacity *= clamp(1 - clamp((u - .16) / .78, 0, 1) ** 1.35, 0, 1)
+        if (!p.docked && u >= .78 && parent) {
+          p.docked = true
+          this.particles.triggerAbsorb(parent.node.id, node.color, this.time, 'retract')
+        }
+      } else if (exitInfo.kind === 'shatter') {
+        // Signal fragmentation with decaying horizontal glitch jitter.
+        const jitter = u < .45 ? Math.sin(u * 68) * 3.8 * (1 - u / .45) : 0
+        x = baseX + jitter
+        const flicker = u < .32 ? (Math.sin(u * 85) > -.2 ? 1 : .42) : 1
+        size *= u < .18 ? 1 + .08 * Math.sin(u / .18 * Math.PI) : Math.max(.36, 1 - .62 * cubicOut((u - .18) / .82))
+        opacity *= flicker * clamp(1 - clamp((u - .28) / .68, 0, 1), 0, 1)
+      } else {
+        // Hard shutdown implosion.
+        const implode = u * u * u
+        size *= Math.max(.08, 1 - .92 * implode)
+        opacity *= clamp(1 - u / .82, 0, 1)
+      }
+    } else if (p.exit) {
+      p.exit = undefined
+    }
+
+    p.x = x
+    p.y = y
+    p.angle = Math.atan2(p.y - this.plan.center.y, p.x - this.plan.center.x)
+    p.light = p.intensity.step(step, chain && !chain.has(node.id) ? .32 : 1)
+    p.opacity = opacity
+    p.size = size
     const transform = 'translate3d(' + p.x.toFixed(2) + 'px,' + p.y.toFixed(2) + 'px,0)'
     if (transform !== p.lastTransform) p.element.style.transform = p.lastTransform = transform
-    const op = spawn.toFixed(3)
+    const op = opacity.toFixed(3)
     if (op !== p.lastOpacity) p.element.style.opacity = p.lastOpacity = op
     const sz = p.size.toFixed(4)
     if (sz !== p.lastSize) p.element.style.setProperty('--size', p.lastSize = sz)

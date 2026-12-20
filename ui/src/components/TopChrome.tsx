@@ -53,13 +53,13 @@ function Indicators({ health }: { health: HealthLEDs }) {
 }
 
 type Props = {
-  live: SceneSnapshot, demo: boolean, mode: Mode,
+  live: SceneSnapshot, demo: boolean, visibleCount: number, mode: Mode,
   switchMode: (value: Mode) => void, select: (id: string) => void,
   toggle: () => void, fit: () => void,
 }
 
-export function TopChrome({ live, demo, mode, switchMode, select, toggle, fit }: Props) {
-  const state = demo ? 'Demo' : live.nodes.length === 1 ? 'Standby' : 'Live'
+export function TopChrome({ live, demo, visibleCount, mode, switchMode, select, toggle, fit }: Props) {
+  const state = demo ? 'Demo' : visibleCount <= 1 ? 'Standby' : 'Live'
   const active = live.sessions.find(s => s.conversationId === live.activeConversationId)
   return <header className="chrome">
     <div className="signal" data-state={state}>

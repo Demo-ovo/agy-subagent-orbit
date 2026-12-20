@@ -42,6 +42,7 @@ export function App() {
   const [theme, setTheme] = useState<Theme>('dark')
   const [mode, setMode] = useState<Mode>('constellation')
   const [fit, setFit] = useState(0)
+  const [visibleCount, setVisibleCount] = useState(1)
   const bridge = useRef<ReturnType<typeof createBridge>>()
   const demo = useScore()
 
@@ -73,8 +74,8 @@ export function App() {
 
   return <>
     <ObservatoryCanvas scene={demo.scene || live} theme={theme} mode={mode} fit={fit}
-      fading={demo.fading} demo={!!demo.scene}/>
-    <TopChrome live={live} demo={!!demo.scene} mode={mode} switchMode={setMode}
+      fading={demo.fading} demo={!!demo.scene} onVisibleCount={setVisibleCount}/>
+    <TopChrome live={live} demo={!!demo.scene} visibleCount={visibleCount} mode={mode} switchMode={setMode}
       select={id => { demo.stop(); bridge.current?.select(id) }}
       toggle={() => demo.scene ? demo.stop() : demo.play()}
       fit={() => setFit(x => x + 1)}/>

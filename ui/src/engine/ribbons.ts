@@ -52,11 +52,17 @@ export function ribbons(ctx: Context, f: Frame) {
     const { y } = pos
     const live = node.status === 'running'
     const energized = node.status !== 'killed' && node.status !== 'error'
-    const alpha = ribbon * pos.light * pos.opacity
+    const exit = pos.exit
+    const exitFold = exit && (exit.kind === 'absorb' || exit.kind === 'retract') && !reduced
+      ? Math.max(0, 1 - (exit.progress / .86) ** 1.6) : 1
+    const exitFade = exit ? clamp(1 - exit.progress / .92, 0, 1) : 1
+    const alpha = ribbon * pos.light * (exit ? exitFade : pos.opacity)
+    if (alpha <= .005) continue
     const hue = node.color
     const accent = light ? hue : node.accentColor
     const a = from(node.startedAt)
-    const b = Math.max(a + 2, from(live ? now : node.endedAt ?? node.startedAt))
+    const fullB = Math.max(a + 2, from(live ? now : node.endedAt ?? node.startedAt))
+    const b = Math.max(a + 1, a + (fullB - a) * exitFold)
     const phase = hash(node.id) * tau
 
     // Baseline telemetry rail
